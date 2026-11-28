@@ -22,3 +22,11 @@ dockerfiles.zip
 
 # macOS
 .DS_Store
+
+# Full Hadolint CSVs are ~76 MB each (too big for GitHub); the .csv.gz copies are committed instead
+outputs/**/hadolint-results.csv
+# Local caches and leftover test-run files
+outputs/hadolint-scan.*
+outputs/*.yaml
+outputs/*.txt
+outputs/llm-cache.json

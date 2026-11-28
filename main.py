@@ -56,7 +56,7 @@ def main(argv=None):
         names_text, reqs_text = executor.load_text_files(names_file, reqs_file)
         rules_file = executor.map_differences_to_rules(
             names_text, reqs_text, out_dir / "hadolint-rules.txt")
-        results = executor.run_hadolint(rules_file, args.dockerfiles)
+        results = executor.run_hadolint(rules_file, args.dockerfiles, cache_dir=args.output)
         csv_file = executor.write_results_csv(results, out_dir / "hadolint-results.csv")
 
     except (FileNotFoundError, ValueError, RuntimeError) as error:

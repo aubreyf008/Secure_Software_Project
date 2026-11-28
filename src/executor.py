@@ -6,9 +6,11 @@ Dockerfiles, and saves a CSV summary.
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pandas as pd
@@ -92,10 +94,42 @@ def _find_dockerfiles(dockerfiles_dir):
     return sorted(named or files)
 
 
-def run_hadolint(rules_file_path, dockerfiles_dir):
+def _scan_batch(batch):
+    # Passing a list (not one string) means file names are never run by a
+    # shell, so a weird file name can't inject a command.
+    result = subprocess.run(
+        ["hadolint", "--format", "json", "--no-fail", *batch],
+        capture_output=True, text=True,
+    )
+    findings = json.loads(result.stdout) if result.stdout.strip() else []
+    # Keep only the columns we need; the full messages would use a lot of memory.
+    return [(f["file"], f["code"], f["level"]) for f in findings]
+
+
+def _scan_all_rules(dockerfiles):
+    """Run Hadolint with ALL rules on every file, in parallel batches."""
+    batches = [[str(p) for p in dockerfiles[i:i + 200]]
+               for i in range(0, len(dockerfiles), 200)]
+    rows = []
+    # Each batch is a separate hadolint process, so threads keep every CPU core busy.
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        for done, batch_rows in enumerate(pool.map(_scan_batch, batches), start=1):
+            rows.extend(batch_rows)
+            if done % 100 == 0 or done == len(batches):
+                scanned = min(done * 200, len(dockerfiles))
+                print(f"  Hadolint: {scanned:,} / {len(dockerfiles):,} files", flush=True)
+    return pd.DataFrame(rows, columns=["FilePath", "RULEID", "DefaultSeverity"])
+
+
+def run_hadolint(rules_file_path, dockerfiles_dir, cache_dir="outputs"):
     """
     Run Hadolint on every Dockerfile. If the rules file says NO DIFFERENCES
     FOUND or NO MAPPING FOUND, keep all rules; otherwise keep only the listed ones.
+
+    Hadolint has no "run only these rules" option, so the scan always runs all
+    rules and the selection is a filter afterwards. The full scan is saved to
+    <cache_dir>/hadolint-scan.csv.gz, so later runs on the same dataset skip it.
+
     Returns a DataFrame with one row per finding.
     """
     if shutil.which("hadolint") is None:
@@ -108,23 +142,19 @@ def run_hadolint(rules_file_path, dockerfiles_dir):
         selected_rules = set(re.findall(r"\bDL\d{4}\b", rules_text))
 
     dockerfiles = _find_dockerfiles(dockerfiles_dir)
-    findings = []
-    # Scan in batches so a large dataset doesn't exceed the command-line length.
-    for start in range(0, len(dockerfiles), 200):
-        batch = [str(p) for p in dockerfiles[start:start + 200]]
-        # Passing a list (not one string) means file names are never run by a
-        # shell, so a weird file name can't inject a command.
-        result = subprocess.run(
-            ["hadolint", "--format", "json", "--no-fail", *batch],
-            capture_output=True, text=True,
-        )
-        if result.stdout.strip():
-            findings.extend(json.loads(result.stdout))
 
-    df = pd.DataFrame(findings, columns=["file", "code", "level", "line", "message"])
-    df = df.rename(columns={"file": "FilePath", "code": "RULEID",
-                            "level": "DefaultSeverity", "line": "Line",
-                            "message": "Message"})
+    # The cache only counts if it was made from this same folder and file count.
+    cache_file = Path(cache_dir) / "hadolint-scan.csv.gz"
+    cache_key = Path(cache_dir) / "hadolint-scan.key"
+    key = f"{Path(dockerfiles_dir).resolve()}|{len(dockerfiles)}"
+    if cache_file.exists() and cache_key.exists() and cache_key.read_text() == key:
+        df = pd.read_csv(cache_file)
+    else:
+        df = _scan_all_rules(dockerfiles)
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        df.to_csv(cache_file, index=False)
+        cache_key.write_text(key)
+
     if selected_rules is not None:
         df = df[df["RULEID"].isin(selected_rules)]
     return df.reset_index(drop=True)

@@ -51,7 +51,7 @@ def test_run_hadolint_keeps_only_listed_rules(tmp_path):
     rules = tmp_path / "rules.txt"
     rules.write_text("DL3020\n")
 
-    df = executor.run_hadolint(rules, tmp_path / "files")
+    df = executor.run_hadolint(rules, tmp_path / "files", cache_dir=tmp_path)
     assert isinstance(df, pd.DataFrame)
     assert list(df["RULEID"].unique()) == ["DL3020"]
 
